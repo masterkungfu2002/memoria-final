@@ -1,11 +1,12 @@
-﻿"use client";
+"use client";
 
 import Image from "next/image";
-import { forwardRef, useEffect, useMemo, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import type { CSSProperties, ReactNode } from "react";
 import type { Album, AlbumPhoto } from "@/lib/types";
 import { CassetteTVScene } from "@/components/cassette/CassetteTVScene";
+import { MemoryVideo } from "./MemoryVideo";
 
 type Profile = "genz" | "classic";
 type Phase = "gate" | "loading" | "letter" | "intro" | "album" | "video" | "ending";
@@ -25,15 +26,6 @@ function resolveMediaUrl(url: string) {
   const driveMatch = url.match(/\/d\/([a-zA-Z0-9_-]+)/);
   if (driveMatch) return `https://drive.google.com/uc?export=view&id=${driveMatch[1]}`;
   return url;
-}
-
-function isYouTube(url: string) {
-  return /youtu\.?be/.test(url);
-}
-
-function youtubeEmbed(url: string) {
-  const id = url.match(/(?:v=|youtu\.be\/)([a-zA-Z0-9_-]{11})/)?.[1] || "";
-  return id ? `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&controls=1&rel=0&playsinline=1` : "";
 }
 
 function cleanPhotos(album: Album) {
@@ -186,7 +178,7 @@ function GatePhase({ album, onBegin }: { album: Album; cover: AlbumPhoto; onBegi
         className="relative z-10 flex max-w-[340px] flex-col items-center"
         style={{ opacity: ready ? 1 : 0, transform: ready ? "none" : "translateY(14px)", transition: "all 1.3s cubic-bezier(.22,1,.36,1)" }}
       >
-        <div className="mb-11 rounded-full border border-[#c49a58]/35 bg-black/45 px-5 py-3 backdrop-blur-xl">
+        <div aria-hidden="true" className="invisible mb-11 rounded-full border border-[#c49a58]/35 bg-black/45 px-5 py-3">
           <MemoraWordmark size={13} />
         </div>
         <p className="mb-4 text-[10px] uppercase tracking-[0.5em] text-[#c49a58]/75">A love letter from</p>
@@ -518,10 +510,9 @@ function ClassicAlbum({ photos, onNext }: { photos: AlbumPhoto[]; onNext: () => 
   );
 }
 
-function GenzVideo({ album }: { album: Album }) {
+function GenzVideo({ album, onPlaybackChange }: { album: Album; onPlaybackChange: (playing: boolean) => void }) {
   const [playing, setPlaying] = useState(false);
   const videoUrl = resolveMediaUrl(album.video_url);
-  const youtube = isYouTube(album.video_url);
   return (
     <section className="relative mx-auto flex min-h-[78vh] w-full items-center justify-center overflow-hidden rounded-[34px] bg-[linear-gradient(180deg,#0d1b2a,#0a1020)] p-7">
       <Stars count={40} warm={false} />
@@ -531,7 +522,7 @@ function GenzVideo({ album }: { album: Album }) {
           <div className="relative overflow-hidden rounded-[28px] bg-black">
             <div className="relative aspect-[9/18] bg-[#111827]">
               {videoUrl ? (
-                youtube ? <iframe title="Final memory" src={youtubeEmbed(album.video_url)} allow="autoplay; encrypted-media; picture-in-picture" className="absolute inset-0 h-full w-full border-0" /> : <video src={videoUrl} controls playsInline className="absolute inset-0 h-full w-full object-contain" />
+                playing ? <MemoryVideo url={album.video_url} autoPlay onPlaybackChange={onPlaybackChange} /> : null
               ) : (
                 <div className="absolute inset-0 flex items-center justify-center p-8 text-center text-white/60">Final video can be added from Admin.</div>
               )}
@@ -605,7 +596,16 @@ export function MemoraQrExperience({ album, initialProfile }: { album: Album; in
   const searchParams = useSearchParams();
   const [phaseIndex, setPhaseIndex] = useState(0);
   const [soundOn, setSoundOn] = useState(false);
+  const musicStarted = useRef(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const videoActive = useRef(false);
+  const [videoPlaying, setVideoPlaying] = useState(false);
+  const [pageVisible, setPageVisible] = useState(true);
+  const onVideoPlaybackChange = useCallback((playing: boolean) => {
+    videoActive.current = playing;
+    if (playing) audioRef.current?.pause();
+    setVideoPlaying(playing);
+  }, []);
 
   const profile: Profile = searchParams.get("profile") === "genz" ? "genz" : searchParams.get("profile") === "classic" ? "classic" : initialProfile || (album.profile_mode === "genz" ? "genz" : "classic");
   const phase = phases[phaseIndex]?.id ?? "gate";
@@ -616,19 +616,25 @@ export function MemoraQrExperience({ album, initialProfile }: { album: Album; in
   const openingPhase = phase === "gate" || phase === "loading" || phase === "letter" || phase === "intro";
 
   useEffect(() => {
+    const audio = audioRef.current;
     return () => {
-      if (!audioRef.current) return;
-      audioRef.current.pause();
-      audioRef.current.src = "";
-      audioRef.current = null;
+      audio?.pause();
     };
   }, [album.background_music_url]);
 
   useEffect(() => {
-    if (audioRef.current) {
-      audioRef.current.volume = phase === "video" ? 0.06 : 0.22;
-    }
-  }, [phase]);
+    const update = () => setPageVisible(!document.hidden);
+    update();
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (!soundOn || videoPlaying || !pageVisible || phase === "gate") audio.pause();
+    else void audio.play().catch(() => undefined);
+  }, [soundOn, videoPlaying, pageVisible, phase]);
 
   useEffect(() => {
     if (phase !== "loading") return;
@@ -641,16 +647,15 @@ export function MemoraQrExperience({ album, initialProfile }: { album: Album; in
   const prev = () => goTo(phaseIndex - 1);
 
   const startBackgroundMusic = () => {
-    if (!album.background_music_url || audioRef.current) return;
-    const audio = new Audio(resolveMediaUrl(album.background_music_url));
-    audio.loop = true;
+    const audio = audioRef.current;
+    if (!album.background_music_url || !audio) return;
     audio.volume = 0.22;
-    audioRef.current = audio;
-    audio.play().catch(() => undefined);
+    if (!videoActive.current && !document.hidden) audio.play().catch(() => undefined);
   };
 
   const begin = () => {
-    if (!soundOn) {
+    if (!musicStarted.current) {
+      musicStarted.current = true;
       setSoundOn(true);
       startBackgroundMusic();
     }
@@ -659,6 +664,7 @@ export function MemoraQrExperience({ album, initialProfile }: { album: Album; in
 
   return (
     <main className="relative min-h-screen overflow-hidden bg-[#090806] text-white">
+      <audio ref={audioRef} src={resolveMediaUrl(album.background_music_url) || undefined} loop preload="none" />
       <PhotoFrame photo={background} className="fixed inset-0 scale-110 opacity-[0.10] blur-2xl" />
       <div className="fixed inset-0 bg-[radial-gradient(circle_at_top,rgba(244,214,162,0.10),transparent_30%),linear-gradient(180deg,rgba(7,6,5,0.66),rgba(7,6,5,0.98))]" />
       <style jsx global>{`
@@ -683,6 +689,13 @@ export function MemoraQrExperience({ album, initialProfile }: { album: Album; in
         .memora-real-flipbook { filter: drop-shadow(0 24px 52px rgba(0,0,0,.42)); }
       `}</style>
       <div className="relative z-10 mx-auto flex min-h-screen w-full max-w-[1500px] flex-col px-0 py-0 sm:px-4 sm:py-4">
+        {phase !== "gate" && album.background_music_url ? (
+          <button type="button" aria-label={soundOn ? "Mute background music" : "Enable background music"} aria-pressed={soundOn}
+            onClick={() => setSoundOn((value) => !value)}
+            className="fixed right-3 top-3 z-50 rounded-full border border-white/20 bg-black/70 px-3 py-2 text-xs text-[#f5ead4] backdrop-blur">
+            Music {soundOn ? "on" : "off"}
+          </button>
+        ) : null}
         {!openingPhase ? (
           <div className="mb-4 mt-3 flex items-center justify-center">
             <div className="inline-flex items-center gap-3 rounded-full border border-white/10 bg-black/24 px-4 py-3 backdrop-blur-md">
@@ -698,11 +711,11 @@ export function MemoraQrExperience({ album, initialProfile }: { album: Album; in
           {phase === "album" ? (profile === "genz" ? <GenzAlbum photos={photos} /> : <ClassicAlbum photos={photos} onNext={next} />) : null}
           {phase === "video" ? (
             profile === "classic" ? (
-              <section className="relative mx-auto h-[78vh] min-h-[640px] w-full max-w-6xl overflow-hidden rounded-[34px] border border-white/10 bg-[#fcf8ef] shadow-[0_26px_90px_rgba(0,0,0,0.38)]">
-                <CassetteTVScene videoUrl={album.video_url} recipient={displayRecipientName(album.recipient_name)} year={year} onEnded={next} />
+              <section className="relative mx-auto w-full max-w-6xl overflow-hidden rounded-[34px] border border-white/10 bg-[#fcf8ef] shadow-[0_26px_90px_rgba(0,0,0,0.38)]">
+                <CassetteTVScene videoUrl={album.video_url} recipient={displayRecipientName(album.recipient_name)} year={year} onEnded={next} onPlaybackChange={onVideoPlaybackChange} />
               </section>
             ) : (
-              <GenzVideo album={album} />
+              <GenzVideo album={album} onPlaybackChange={onVideoPlaybackChange} />
             )
           ) : null}
           {phase === "ending" ? <EndingPhase album={album} photos={photos} cover={cover} profile={profile} onReplay={() => goTo(0)} /> : null}
